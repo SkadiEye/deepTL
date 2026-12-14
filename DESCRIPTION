@@ -1,7 +1,7 @@
 Package: deepTL
 Type: Package
 Title: Deep Treatment Learning
-Version: 1.0.0
+Version: 1.0.0.9002
 Author: Xinlei Mi
 Maintainer: Xinlei Mi <xinlei.mi@northwestern.edu>
 Description: A deep learning-based R package for treatment learning (deepTL):

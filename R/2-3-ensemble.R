@@ -37,6 +37,37 @@ neg_log_lik_ <- function(model.type, y, y_hat, alpha = NULL) {
   return("Not Applicable")
 }
 
+# Negative Breslow partial log-likelihood per observed event. Internal helper.
+# Equal event/censoring times share the inclusive risk set time >= event_time.
+# Log-scale cumulative sums avoid overflow and cancellation from subtracting risks.
+.survival_ensemble_loss <- function(time, event, log_risk) {
+  n <- length(time)
+  if(n == 0L || length(event) != n || length(log_risk) != n ||
+     any(!is.finite(time)) || any(!is.finite(log_risk)) ||
+     anyNA(event) || any(!event %in% c(0, 1)))
+    stop("Survival ensemble loss requires finite times/risks and binary event indicators.")
+  n_events <- sum(event)
+  if(n_events == 0L)
+    stop("Survival ensemble loss requires at least one observed event.")
+
+  ordered <- order(time, decreasing = TRUE)
+  ordered_time <- time[ordered]
+  ordered_risk <- log_risk[ordered]
+  log_cumulative_risk <- numeric(n)
+  log_cumulative_risk[1L] <- ordered_risk[1L]
+  if(n > 1L) for(i in 2:n) {
+    previous <- log_cumulative_risk[i - 1L]
+    current <- ordered_risk[i]
+    log_cumulative_risk[i] <- max(previous, current) +
+      log1p(exp(-abs(previous - current)))
+  }
+  # Every member of a tied-time group uses the sum at that group's final row.
+  group_ends <- c(which(diff(ordered_time) != 0), n)
+  log_denominator <- rep(log_cumulative_risk[group_ends], diff(c(0L, group_ends)))
+  observed <- event[ordered] == 1
+  sum(log_denominator[observed] - ordered_risk[observed]) / n_events
+}
+
 ###########################################################
 ### DNN ensemble
 
@@ -171,19 +202,8 @@ ensemble_dnnet <- function(object,
     } else if(model.type == "survival") {
 
       pred.table[i, ] <- pred
-      y_order <- order(validObj@y)
-      h_y_order <- pred[-trainObj.ind][y_order]
-      e_y_order <- validObj@e[y_order]
-      curr <- sum(exp(h_y_order))
-      loss[i] <- 0
-      for(j in 1:length(validObj@y)) {
-
-        if(e_y_order[j] == 1)
-          loss[i] <- loss[i] - (h_y_order[j] - log(curr))
-        curr <- curr - exp(h_y_order[j])
-      }
-      if(sum(e_y_order) > 0)
-        loss[i] <- loss[i]/sum(e_y_order)
+      loss[i] <- .survival_ensemble_loss(validObj@y, validObj@e,
+                                           pred[-trainObj.ind])
     } else if(model.type %in% c("poisson", "poisson-nonzero", "gamma")) {
 
       pred.table[i, ] <- pred
@@ -262,26 +282,17 @@ ensemble_dnnet <- function(object,
     keep <- loss >= sort(loss)[which.min(mse[1:(n.ensemble - min.keep + 1)])]
   } else if(best.opti && model.type == "survival") {
 
-    mse <- numeric(n.ensemble - 1)
-    for(i in 1:length(mse)) {
-      pred <- colMeans(pred.table[loss >= sort(loss)[i], ])
-      y_order <- order(object@y)
-      h_y_order <- pred[y_order]
-      e_y_order <- object@e[y_order]
-      curr <- sum(exp(h_y_order))
-      mse[i] <- 0
-      for(j in 1:length(validObj@y)) {
-
-        if(e_y_order[j] == 1)
-          mse[i] <- mse[i] - (h_y_order[j] - log(curr))
-        curr <- curr - exp(h_y_order[j])
-      }
-      if(sum(e_y_order) > 0)
-        mse[i] <- mse[i]/sum(e_y_order)
-
+    # Smaller OOB negative partial log-likelihood is better. Evaluate nested
+    # subsets from all networks down to min.keep (including single-model cases).
+    loss_thresholds <- sort(loss, decreasing = TRUE)
+    n_candidates <- n.ensemble - min.keep + 1L
+    mse <- numeric(n_candidates)
+    for(i in seq_len(n_candidates)) {
+      pred <- colMeans(pred.table[loss <= loss_thresholds[i], , drop = FALSE])
+      mse[i] <- .survival_ensemble_loss(object@y, object@e, pred)
     }
-
-    keep <- loss >= sort(loss)[which.min(mse[1:(n.ensemble - min.keep + 1)])]
+    # Include all networks tied at the cutoff; prefer the larger subset on ties.
+    keep <- loss <= loss_thresholds[which.min(mse)]
   } else if(best.opti && model.type %in% c("poisson", "poisson-nonzero", "gamma")) {
 
     mse <- numeric(n.ensemble - 1)
@@ -314,11 +325,13 @@ ensemble_dnnet <- function(object,
     keep <- loss >= sort(loss)[which.min(mse[1:(n.ensemble - min.keep + 1)])]
   }
 
+  # Keep the same survival ranking if prop.keep overrides optimal filtering.
+  filter_score <- if(model.type == "survival") -loss else loss
   if(prop.keep[1] < 1)
-    keep <- loss >= sort(loss)[min(max(floor(n.ensemble*(1-prop.keep[1])), 1), n.ensemble - min.keep + 1)]
+    keep <- filter_score >= sort(filter_score)[min(max(floor(n.ensemble*(1-prop.keep[1])), 1), n.ensemble - min.keep + 1)]
   if(length(prop.keep) > 1)
     for(i in 2:length(prop.keep))
-      keep <- rbind(keep, loss >= sort(loss)[min(max(floor(n.ensemble*(1-prop.keep[i])), 1), n.ensemble - min.keep + 1)])
+      keep <- rbind(keep, filter_score >= sort(filter_score)[min(max(floor(n.ensemble*(1-prop.keep[i])), 1), n.ensemble - min.keep + 1)])
 
   return(methods::new("dnnetEnsemble",
                       model.list = model.list,
