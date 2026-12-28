@@ -50,6 +50,22 @@ Returns a \code{dnnetEnsemble} object.
 \description{
 Fit a an ensemble model of DNNs
 }
+\details{
+For survival ensembles, networks are ranked by increasing out-of-bag negative
+Breslow partial log-likelihood per observed event. Candidate nested ensembles are
+evaluated on all ensemble-fitting training observations using the same per-event
+loss. Observations at equal times share the inclusive risk set, including subjects
+censored at that time. Loss calculations use log-scale cumulative risk sums.
+An evaluation sample with no observed events causes an explicit error.
+
+The automatic search retains at least \code{min.keep} networks and includes all
+networks tied at the selected out-of-bag loss cutoff. Equal candidate training
+losses favor the larger ensemble. No independent validation subset is used to
+select the ensemble size. Values of \code{prop.keep} below one override automatic
+selection using the existing proportion-threshold convention; the count is
+approximate because of rounding, minimum counts and ties. The default
+\code{prop.keep = 1} leaves automatic selection active when \code{best.opti = TRUE}.
+}
 \seealso{
 \code{\link{dnnetEnsemble-class}}\cr
 \code{\link{dnnetInput-class}}\cr
